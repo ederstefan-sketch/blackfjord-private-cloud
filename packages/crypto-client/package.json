@@ -1,0 +1,9 @@
+{
+  "name": "@blackfjord/crypto-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "hash-wasm": "^4.12.0"
+  }
+}

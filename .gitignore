@@ -6,3 +6,11 @@ dist/
 data/
 .DS_Store
 *.log
+
+# Private Schlüssel und lokale Geheimnisse
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.DS_Store
