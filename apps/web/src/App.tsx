@@ -1,5 +1,15 @@
 import { useEffect, useState } from "react";
 import { createClient, type Session } from "@supabase/supabase-js";
+import {
+  createPasswordVault,
+  unlockPasswordVault,
+  unlockRecoveryVault,
+  type PasswordVaultRecord
+} from "../../../packages/crypto-client/src/password-vault.js";
+import {
+  loadVaultCredentials,
+  createVaultCredentials
+} from "./vault-credentials";
 import "./App.css";
 
 const supabase = createClient(
@@ -7,7 +17,11 @@ const supabase = createClient(
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 );
 
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
 type Page = "dashboard" | "files" | "agent" | "family" | "storage" | "settings";
+type VaultMode = "password" | "recovery";
 
 type Overview = {
   status: string;
@@ -50,10 +64,23 @@ function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState<Page>("dashboard");
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
-  const [busy, setBusy] = useState(false);
+
+  const [vaultRecord, setVaultRecord] = useState<PasswordVaultRecord | null>(null);
+  const [vaultKey, setVaultKey] = useState<CryptoKey | null>(null);
+  const [pendingVaultKey, setPendingVaultKey] = useState<CryptoKey | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [vaultPassword, setVaultPassword] = useState("");
+  const [vaultPasswordConfirm, setVaultPasswordConfirm] = useState("");
+  const [recoveryInput, setRecoveryInput] = useState("");
+  const [vaultMode, setVaultMode] = useState<VaultMode>("password");
+  const [credentialsLoading, setCredentialsLoading] = useState(false);
+  const [vaultError, setVaultError] = useState("");
+  const [vaultBusy, setVaultBusy] = useState(false);
+
   const [overview, setOverview] = useState<Overview | null>(null);
   const [apiError, setApiError] = useState("");
 
@@ -72,6 +99,59 @@ function App() {
 
   useEffect(() => {
     if (!session) {
+      setVaultRecord(null);
+      setVaultKey(null);
+      setPendingVaultKey(null);
+      setRecoveryCode("");
+      setCredentialsLoading(false);
+      return;
+    }
+
+    let active = true;
+
+    async function loadCredentials() {
+      setCredentialsLoading(true);
+      setVaultError("");
+      setVaultKey(null);
+      setPendingVaultKey(null);
+      setRecoveryCode("");
+
+      try {
+        const record = await loadVaultCredentials(
+          SUPABASE_URL,
+          SUPABASE_KEY,
+          session!.access_token
+        );
+
+        if (active) {
+          setVaultRecord(record);
+          setVaultMode("password");
+          setVaultPassword("");
+          setVaultPasswordConfirm("");
+          setRecoveryInput("");
+        }
+      } catch (error) {
+        if (active) {
+          setVaultError(
+            error instanceof Error
+              ? error.message
+              : "Tresor-Daten konnten nicht geladen werden."
+          );
+        }
+      } finally {
+        if (active) setCredentialsLoading(false);
+      }
+    }
+
+    loadCredentials();
+
+    return () => {
+      active = false;
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!session || !vaultKey) {
       setOverview(null);
       return;
     }
@@ -91,24 +171,32 @@ function App() {
         if (!response.ok) throw new Error(`API antwortet mit ${response.status}`);
 
         const data = await response.json();
+
         if (active) {
           setOverview(data);
           setApiError("");
         }
       } catch (error) {
         if (active) {
-          setApiError(error instanceof Error ? error.message : "Verbindung fehlgeschlagen");
+          setApiError(
+            error instanceof Error
+              ? error.message
+              : "Verbindung fehlgeschlagen"
+          );
         }
       }
     }
 
     loadOverview();
-    return () => { active = false; };
-  }, [session]);
+
+    return () => {
+      active = false;
+    };
+  }, [session, vaultKey]);
 
   async function signIn(event: React.FormEvent) {
     event.preventDefault();
-    setBusy(true);
+    setVaultBusy(true);
     setLoginError("");
 
     const { error } = await supabase.auth.signInWithPassword({
@@ -116,27 +204,153 @@ function App() {
       password
     });
 
-    if (error) setLoginError("Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.");
-    setBusy(false);
+    if (error) {
+      setLoginError("Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.");
+    }
+
+    setVaultBusy(false);
+  }
+
+  async function createVault(event: React.FormEvent) {
+    event.preventDefault();
+    setVaultBusy(true);
+    setVaultError("");
+
+    if (vaultPassword.length < 12) {
+      setVaultError("Das Tresor-Passwort muss mindestens 12 Zeichen haben.");
+      setVaultBusy(false);
+      return;
+    }
+
+    if (vaultPassword !== vaultPasswordConfirm) {
+      setVaultError("Die beiden Passwörter stimmen nicht überein.");
+      setVaultBusy(false);
+      return;
+    }
+
+    try {
+      const created = await createPasswordVault(vaultPassword);
+
+      await createVaultCredentials(
+        session!.user.id,
+        created.record,
+        SUPABASE_URL,
+        SUPABASE_KEY,
+        session!.access_token
+      );
+
+      setVaultRecord(created.record);
+      setPendingVaultKey(created.vaultKey);
+      setRecoveryCode(created.recoveryCode);
+      setVaultPassword("");
+      setVaultPasswordConfirm("");
+    } catch (error) {
+      setVaultError(
+        error instanceof Error
+          ? error.message
+          : "Der Tresor konnte nicht eingerichtet werden."
+      );
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  async function unlockVault(event: React.FormEvent) {
+    event.preventDefault();
+
+    if (!vaultRecord) return;
+
+    setVaultBusy(true);
+    setVaultError("");
+
+    try {
+      const key = await unlockPasswordVault(vaultPassword, vaultRecord);
+      setVaultKey(key);
+      setVaultPassword("");
+      setVaultError("");
+    } catch {
+      setVaultError("Passwort falsch oder Tresor-Daten ungültig.");
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  async function unlockWithRecovery(event: React.FormEvent) {
+    event.preventDefault();
+
+    if (!vaultRecord) return;
+
+    setVaultBusy(true);
+    setVaultError("");
+
+    try {
+      const key = await unlockRecoveryVault(recoveryInput.trim(), vaultRecord);
+      setVaultKey(key);
+      setRecoveryInput("");
+      setVaultError("");
+    } catch {
+      setVaultError("Recovery-Code ungültig.");
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  function confirmRecoverySaved() {
+    if (!pendingVaultKey) return;
+
+    setVaultKey(pendingVaultKey);
+    setPendingVaultKey(null);
+    setRecoveryCode("");
+    setVaultError("");
   }
 
   async function signOut() {
-    await supabase.auth.signOut();
+    setVaultKey(null);
+    setPendingVaultKey(null);
+    setRecoveryCode("");
+    setVaultRecord(null);
+    setOverview(null);
     setPage("dashboard");
+    await supabase.auth.signOut();
+  }
+
+  function renderLoginArt() {
+    return (
+      <div className="login-art">
+        <div className="orbit orbit-one" />
+        <div className="orbit orbit-two" />
+        <div className="art-core"><div className="core-lock">⌑</div></div>
+        <div className="art-caption">
+          <span>YOUR DATA.</span>
+          <strong>YOUR CONTROL.</strong>
+        </div>
+      </div>
+    );
+  }
+
+  function renderBrand() {
+    return (
+      <div className="brand-lockup">
+        <div className="vault-mark">B</div>
+        <div><strong>BLACKFJORD</strong><span>PRIVATE VAULT</span></div>
+      </div>
+    );
   }
 
   if (loading) {
-    return <div className="loading-screen"><div className="vault-mark">B</div><span>BLACKFJORD VAULT</span></div>;
+    return (
+      <div className="loading-screen">
+        <div className="vault-mark">B</div>
+        <span>BLACKFJORD VAULT</span>
+      </div>
+    );
   }
 
   if (!session) {
     return (
       <main className="login-screen">
         <div className="login-panel">
-          <div className="brand-lockup">
-            <div className="vault-mark">B</div>
-            <div><strong>BLACKFJORD</strong><span>PRIVATE VAULT</span></div>
-          </div>
+          {renderBrand()}
           <div className="login-copy">
             <span className="eyebrow">DEIN PRIVATER SPEICHER</span>
             <h1>Alles an einem<br />sicheren Ort.</h1>
@@ -144,19 +358,202 @@ function App() {
           </div>
           <form onSubmit={signIn} className="login-form">
             <label>E-Mail-Adresse</label>
-            <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@beispiel.at" required />
+            <input
+              type="email"
+              value={email}
+              onChange={e => setEmail(e.target.value)}
+              placeholder="name@beispiel.at"
+              required
+            />
             <label>Passwort</label>
-            <input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Dein Passwort" required />
+            <input
+              type="password"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              placeholder="Dein Passwort"
+              required
+            />
             {loginError && <p className="error-message">{loginError}</p>}
-            <button className="primary-button" disabled={busy}>{busy ? "Anmeldung läuft ..." : "Vault öffnen"} <span>→</span></button>
+            <button className="primary-button" disabled={vaultBusy}>
+              {vaultBusy ? "Anmeldung läuft ..." : "Vault öffnen"} <span>→</span>
+            </button>
           </form>
           <div className="login-foot"><span className="secure-dot" /> Geschützte Verbindung</div>
         </div>
-        <div className="login-art">
-          <div className="orbit orbit-one" /><div className="orbit orbit-two" />
-          <div className="art-core"><div className="core-lock">⌑</div></div>
-          <div className="art-caption"><span>YOUR DATA.</span><strong>YOUR CONTROL.</strong></div>
+        {renderLoginArt()}
+      </main>
+    );
+  }
+
+  if (credentialsLoading) {
+    return (
+      <div className="loading-screen">
+        <div className="vault-mark">B</div>
+        <span>DEIN VAULT WIRD GELADEN</span>
+      </div>
+    );
+  }
+
+  if (vaultError && !vaultRecord && !credentialsLoading) {
+    return (
+      <main className="login-screen">
+        <div className="login-panel">
+          {renderBrand()}
+          <div className="login-copy">
+            <span className="eyebrow">BLACKFJORD VAULT</span>
+            <h1>Verbindung<br />nicht möglich.</h1>
+            <p>Die verschlüsselten Tresor-Daten konnten nicht geladen werden.</p>
+          </div>
+          <p className="error-message">{vaultError}</p>
+          <button className="primary-button" onClick={() => signOut()}>
+            Abmelden <span>→</span>
+          </button>
         </div>
+        {renderLoginArt()}
+      </main>
+    );
+  }
+
+  if (pendingVaultKey && recoveryCode) {
+    return (
+      <main className="login-screen">
+        <div className="login-panel">
+          {renderBrand()}
+          <div className="login-copy">
+            <span className="eyebrow">WICHTIGER SICHERHEITSSCHRITT</span>
+            <h1>Dein Recovery-<br />Code.</h1>
+            <p>Mit diesem Code kannst du deinen Vault auch dann öffnen, wenn du dein Tresor-Passwort verlierst. Bewahre ihn sicher und getrennt auf.</p>
+          </div>
+          <div className="recovery-code">{recoveryCode}</div>
+          <p className="muted-note">Dieser Code wird nur jetzt angezeigt. Wir speichern ihn nicht.</p>
+          <button className="primary-button" onClick={confirmRecoverySaved}>
+            Ich habe den Code sicher notiert <span>→</span>
+          </button>
+          <div className="login-foot"><span className="secure-dot" /> Recovery-Code niemals weitergeben</div>
+        </div>
+        {renderLoginArt()}
+      </main>
+    );
+  }
+
+  if (!vaultKey) {
+    const isSetup = !vaultRecord;
+
+    return (
+      <main className="login-screen">
+        <div className="login-panel">
+          {renderBrand()}
+
+          <div className="login-copy">
+            <span className="eyebrow">
+              {isSetup ? "DEIN PERSÖNLICHER TRESOR" : "VERSCHLÜSSELTER ZUGRIFF"}
+            </span>
+            <h1>
+              {isSetup
+                ? <>Richte deinen<br />Tresor ein.</>
+                : vaultMode === "recovery"
+                  ? <>Recovery-<br />Zugang.</>
+                  : <>Dein Tresor<br />wartet.</>}
+            </h1>
+            <p>
+              {isSetup
+                ? "Lege ein eigenes Tresor-Passwort fest. Es schützt deine persönlichen Verschlüsselungsschlüssel."
+                : vaultMode === "recovery"
+                  ? "Gib deinen persönlichen Recovery-Code ein."
+                  : "Melde dich mit deinem persönlichen Tresor-Passwort an."}
+            </p>
+          </div>
+
+          {isSetup && (
+            <form onSubmit={createVault} className="login-form">
+              <label>Neues Tresor-Passwort</label>
+              <input
+                type="password"
+                value={vaultPassword}
+                onChange={e => setVaultPassword(e.target.value)}
+                placeholder="Mindestens 12 Zeichen"
+                minLength={12}
+                required
+              />
+              <label>Passwort wiederholen</label>
+              <input
+                type="password"
+                value={vaultPasswordConfirm}
+                onChange={e => setVaultPasswordConfirm(e.target.value)}
+                placeholder="Passwort bestätigen"
+                minLength={12}
+                required
+              />
+              {vaultError && <p className="error-message">{vaultError}</p>}
+              <button className="primary-button" disabled={vaultBusy}>
+                {vaultBusy ? "Tresor wird erstellt ..." : "Tresor erstellen"} <span>→</span>
+              </button>
+            </form>
+          )}
+
+          {!isSetup && vaultMode === "password" && (
+            <form onSubmit={unlockVault} className="login-form">
+              <label>Tresor-Passwort</label>
+              <input
+                type="password"
+                value={vaultPassword}
+                onChange={e => setVaultPassword(e.target.value)}
+                placeholder="Dein Tresor-Passwort"
+                required
+                autoFocus
+              />
+              {vaultError && <p className="error-message">{vaultError}</p>}
+              <button className="primary-button" disabled={vaultBusy}>
+                {vaultBusy ? "Tresor wird geöffnet ..." : "Tresor entsperren"} <span>→</span>
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setVaultMode("recovery");
+                  setVaultError("");
+                  setVaultPassword("");
+                }}
+              >
+                Mit Recovery-Code öffnen
+              </button>
+            </form>
+          )}
+
+          {!isSetup && vaultMode === "recovery" && (
+            <form onSubmit={unlockWithRecovery} className="login-form">
+              <label>Recovery-Code</label>
+              <input
+                type="text"
+                value={recoveryInput}
+                onChange={e => setRecoveryInput(e.target.value)}
+                placeholder="Recovery-Code eingeben"
+                required
+              />
+              {vaultError && <p className="error-message">{vaultError}</p>}
+              <button className="primary-button" disabled={vaultBusy}>
+                {vaultBusy ? "Wird geprüft ..." : "Mit Recovery-Code öffnen"} <span>→</span>
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setVaultMode("password");
+                  setVaultError("");
+                  setRecoveryInput("");
+                }}
+              >
+                Zurück zum Passwort
+              </button>
+            </form>
+          )}
+
+          <div className="login-foot">
+            <span className="secure-dot" />
+            {isSetup ? "Dein Schlüssel bleibt auf deinem Gerät" : "Verschlüsselter persönlicher Zugang"}
+          </div>
+        </div>
+        {renderLoginArt()}
       </main>
     );
   }
@@ -174,9 +571,15 @@ function App() {
         <div className="nav-caption">PERSÖNLICHER BEREICH</div>
         <nav>
           {navigation.map(item => (
-            <button key={item.id} className={`nav-item ${page === item.id ? "active" : ""}`} onClick={() => setPage(item.id)}>
+            <button
+              key={item.id}
+              className={`nav-item ${page === item.id ? "active" : ""}`}
+              onClick={() => setPage(item.id)}
+            >
               <span className="nav-icon">{item.icon}</span>{item.label}
-              {item.id === "agent" && overview?.counts.waitingForApproval ? <span className="nav-count">{overview.counts.waitingForApproval}</span> : null}
+              {item.id === "agent" && overview?.counts.waitingForApproval
+                ? <span className="nav-count">{overview.counts.waitingForApproval}</span>
+                : null}
             </button>
           ))}
         </nav>
@@ -198,42 +601,84 @@ function App() {
       <main className="main-area">
         <header className="topbar">
           <div className="breadcrumb">BLACKFJORD <span>/</span> {current.label.toUpperCase()}</div>
-          <div className="topbar-right"><span className="secure-status"><i /> PRIVATER BEREICH</span><div className="top-avatar">{(session.user.email?.[0] ?? "U").toUpperCase()}</div></div>
+          <div className="topbar-right">
+            <span className="secure-status"><i /> PRIVATER BEREICH</span>
+            <div className="top-avatar">{(session.user.email?.[0] ?? "U").toUpperCase()}</div>
+          </div>
         </header>
 
         <div className="page-content">
           <div className="page-heading">
-            <div><div className="eyebrow">BLACKFJORD VAULT</div><h1>{page === "dashboard" ? "Willkommen zurück." : current.label}</h1><p>{descriptions[page]}</p></div>
+            <div>
+              <div className="eyebrow">BLACKFJORD VAULT</div>
+              <h1>{page === "dashboard" ? "Willkommen zurück." : current.label}</h1>
+              <p>{descriptions[page]}</p>
+            </div>
             <div className="date-chip">PERSÖNLICHER VAULT <span>●</span></div>
           </div>
 
           {page === "dashboard" && (
             <>
               <section className="welcome-banner">
-                <div><span className="banner-kicker">DEIN DIGITALER RÜCKZUGSORT</span><h2>Deine Daten. Deine Kontrolle.</h2><p>Ein zentraler Ort für deine privaten Dateien – verschlüsselt gespeichert und nur für dich bestimmt.</p></div>
+                <div>
+                  <span className="banner-kicker">DEIN DIGITALER RÜCKZUGSORT</span>
+                  <h2>Deine Daten. Deine Kontrolle.</h2>
+                  <p>Ein zentraler Ort für deine privaten Dateien – verschlüsselt gespeichert und nur für dich bestimmt.</p>
+                </div>
                 <div className="banner-symbol">B<span>✳</span></div>
               </section>
 
               <div className="section-title"><h2>Dein Bereich</h2><span>ÜBERSICHT</span></div>
               <section className="dashboard-grid">
-                <button className="dashboard-card" onClick={() => setPage("files")}><div className="card-icon">▤</div><span className="card-overline">PERSÖNLICH</span><h3>Meine Dateien</h3><p>Fotos, Videos und Dokumente verwalten.</p><span className="card-arrow">↗</span></button>
-                <button className="dashboard-card" onClick={() => setPage("agent")}><div className="card-icon agent-icon">✳</div><span className="card-overline">ASSISTENZ</span><h3>Agent Center</h3><p>Systemprüfungen und Agent-Aufgaben.</p><span className="card-arrow">↗</span></button>
-                <button className="dashboard-card" onClick={() => setPage("family")}><div className="card-icon">♧</div><span className="card-overline">ZUGRIFF</span><h3>Familie & Benutzer</h3><p>Deine Benutzer und Berechtigungen.</p><span className="card-arrow">↗</span></button>
-                <button className="dashboard-card" onClick={() => setPage("storage")}><div className="card-icon">▣</div><span className="card-overline">INFRASTRUKTUR</span><h3>Speicher & System</h3><p>Technischer Zustand und Speicherplatz.</p><span className="card-arrow">↗</span></button>
+                <button className="dashboard-card" onClick={() => setPage("files")}>
+                  <div className="card-icon">▤</div><span className="card-overline">PERSÖNLICH</span>
+                  <h3>Meine Dateien</h3><p>Fotos, Videos und Dokumente verwalten.</p><span className="card-arrow">↗</span>
+                </button>
+                <button className="dashboard-card" onClick={() => setPage("agent")}>
+                  <div className="card-icon agent-icon">✳</div><span className="card-overline">ASSISTENZ</span>
+                  <h3>Agent Center</h3><p>Systemprüfungen und Agent-Aufgaben.</p><span className="card-arrow">↗</span>
+                </button>
+                <button className="dashboard-card" onClick={() => setPage("family")}>
+                  <div className="card-icon">♧</div><span className="card-overline">ZUGRIFF</span>
+                  <h3>Familie & Benutzer</h3><p>Deine Benutzer und Berechtigungen.</p><span className="card-arrow">↗</span>
+                </button>
+                <button className="dashboard-card" onClick={() => setPage("storage")}>
+                  <div className="card-icon">▣</div><span className="card-overline">INFRASTRUKTUR</span>
+                  <h3>Speicher & System</h3><p>Technischer Zustand und Speicherplatz.</p><span className="card-arrow">↗</span>
+                </button>
               </section>
 
               <div className="section-title lower-title"><h2>Systemstatus</h2><span>LIVE-ABFRAGE</span></div>
               <section className="status-panel">
-                <div className="status-item"><span className="status-icon">⌁</span><div><small>ANMELDUNG</small><strong className="status-good">Verbunden</strong></div><i className="status-check">✓</i></div>
-                <div className="status-item"><span className="status-icon">▣</span><div><small>STORAGE API</small><strong className={apiError ? "status-warn" : "status-good"}>{apiError ? "Nicht erreichbar" : "Wird geprüft"}</strong></div><i className={apiError ? "status-check warn" : "status-check"}>{apiError ? "!" : "✓"}</i></div>
-                <div className="status-item"><span className="status-icon">✳</span><div><small>AGENT CENTER</small><strong>{overview ? "Verbunden" : apiError ? "Nicht erreichbar" : "Wird geladen"}</strong></div><i className={overview ? "status-check" : "status-check warn"}>{overview ? "✓" : "!"}</i></div>
+                <div className="status-item">
+                  <span className="status-icon">⌁</span>
+                  <div><small>ANMELDUNG</small><strong className="status-good">Verbunden</strong></div>
+                  <i className="status-check">✓</i>
+                </div>
+                <div className="status-item">
+                  <span className="status-icon">▣</span>
+                  <div><small>STORAGE API</small><strong className={apiError ? "status-warn" : "status-good"}>{apiError ? "Nicht erreichbar" : "Wird geprüft"}</strong></div>
+                  <i className={apiError ? "status-check warn" : "status-check"}>{apiError ? "!" : "✓"}</i>
+                </div>
+                <div className="status-item">
+                  <span className="status-icon">✳</span>
+                  <div><small>AGENT CENTER</small><strong>{overview ? "Verbunden" : apiError ? "Nicht erreichbar" : "Wird geladen"}</strong></div>
+                  <i className={overview ? "status-check" : "status-check warn"}>{overview ? "✓" : "!"}</i>
+                </div>
               </section>
             </>
           )}
 
           {page === "agent" && (
             <>
-              <section className="welcome-banner agent-banner"><div><span className="banner-kicker">BLACKFJORD SYSTEM AGENT</span><h2>Ein Assistent für dein Vault.</h2><p>Der aktuelle Agent kann den Systemzustand und den Speicher prüfen. Weitere persönliche Datei-Funktionen werden später ergänzt.</p></div><div className="banner-symbol">✳</div></section>
+              <section className="welcome-banner agent-banner">
+                <div>
+                  <span className="banner-kicker">BLACKFJORD SYSTEM AGENT</span>
+                  <h2>Ein Assistent für dein Vault.</h2>
+                  <p>Der aktuelle Agent kann den Systemzustand und den Speicher prüfen. Weitere persönliche Datei-Funktionen werden später ergänzt.</p>
+                </div>
+                <div className="banner-symbol">✳</div>
+              </section>
               {apiError && <div className="notice error-message">Agent API nicht erreichbar: {apiError}. Ist der lokale Vault-Server gestartet?</div>}
               <div className="section-title"><h2>Aufgabenübersicht</h2><span>SUPABASE LIVE-DATEN</span></div>
               <section className="metrics-grid">
@@ -242,9 +687,14 @@ function App() {
                   ["Wartend", overview?.counts.queued ?? "—"],
                   ["Freigabe nötig", overview?.counts.waitingForApproval ?? "—"],
                   ["Abgeschlossen", overview?.counts.completed ?? "—"]
-                ].map(([label, value]) => <div className="metric-card" key={label}><span>{label}</span><strong>{value}</strong></div>)}
+                ].map(([label, value]) => (
+                  <div className="metric-card" key={label}><span>{label}</span><strong>{value}</strong></div>
+                ))}
               </section>
-              <section className="status-panel agent-info"><div><strong>Verfügbare Funktionen</strong><p>Systemstatus prüfen · Speicher analysieren</p></div><span className="available-pill">BEREIT</span></section>
+              <section className="status-panel agent-info">
+                <div><strong>Verfügbare Funktionen</strong><p>Systemstatus prüfen · Speicher analysieren</p></div>
+                <span className="available-pill">BEREIT</span>
+              </section>
               <p className="muted-note">Aufgaben erstellen, freigeben und ausführen wird als nächster Schritt direkt in dieser Oberfläche ergänzt.</p>
             </>
           )}
@@ -258,7 +708,11 @@ function App() {
               <button className="secondary-button" onClick={() => setPage("dashboard")}>Zur Übersicht zurück</button>
             </section>
           )}
-          <footer className="page-footer"><span>BLACKFJORD VAULT</span><span>PRIVATE BY DESIGN · VERSION 0.1</span></footer>
+
+          <footer className="page-footer">
+            <span>BLACKFJORD VAULT</span>
+            <span>PRIVATE BY DESIGN · VERSION 0.1</span>
+          </footer>
         </div>
       </main>
     </div>
