@@ -101,6 +101,28 @@ async function start(): Promise<void> {
         return;
       }
 
+      if (request.method === "GET" && url.pathname === "/agent/overview") {
+        const tasks = await listStoredAgentTasks(user.id, getToken(request)!);
+
+        const counts = {
+          total: tasks.length,
+          queued: tasks.filter(task => task.status === "queued").length,
+          waitingForApproval: tasks.filter(task => task.status === "waiting_for_approval").length,
+          running: tasks.filter(task => task.status === "running").length,
+          completed: tasks.filter(task => task.status === "completed").length,
+          failed: tasks.filter(task => task.status === "failed").length,
+          cancelled: tasks.filter(task => task.status === "cancelled").length
+        };
+
+        json(response, 200, {
+          agent: "BLACKFJORD VAULT",
+          status: "available",
+          counts,
+          recentTasks: tasks.slice(0, 10)
+        });
+        return;
+      }
+
       if (request.method === "GET" && url.pathname === "/agent/tasks") {
         const tasks = await listStoredAgentTasks(user.id, getToken(request)!);
         json(response, 200, { tasks });
