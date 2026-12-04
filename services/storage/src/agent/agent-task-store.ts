@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { config } from "../config.js";
+import { webSocketTransport } from "../ws-transport.js";
 
 import type {
   AgentAction,
