@@ -3,8 +3,7 @@ import {
   generateVaultKey,
   wrapCryptoKey,
   unwrapCryptoKey,
-  type WrappedKey,
-  type KeyPurpose
+  type WrappedKey
 } from "./vault-key.js";
 import {
   generateRecoveryCode,
