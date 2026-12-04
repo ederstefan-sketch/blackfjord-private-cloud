@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import { createClient } from "@supabase/supabase-js";
+import WebSocket from "ws";
 
 import {
   createDirectory,
@@ -25,7 +26,7 @@ Object.defineProperty(globalThis, "crypto", {
   value: webcrypto
 });
 
-dotenv.config({ path: "services/storage/.env" });
+dotenv.config({ path: ".env" });
 
 async function run(): Promise<void> {
   const url = process.env.SUPABASE_URL;
@@ -37,7 +38,9 @@ async function run(): Promise<void> {
     throw new Error("Supabase-Testkonfiguration fehlt in services/storage/.env");
   }
 
-  const supabase = createClient(url, key);
+  const supabase = createClient(url, key, {
+    realtime: { transport: WebSocket }
+  });
 
   let objectKey: string | null = null;
   let ownerId: string | null = null;
