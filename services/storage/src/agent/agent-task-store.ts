@@ -23,6 +23,7 @@ function getClient(accessToken: string) {
           Authorization: `Bearer ${accessToken}`
         }
       },
+      realtime: { transport: webSocketTransport },
       auth: {
         persistSession: false,
         autoRefreshToken: false,
