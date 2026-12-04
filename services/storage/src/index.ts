@@ -5,6 +5,7 @@ import { pipeline } from "node:stream/promises";
 import { config } from "./config.js";
 import { initializeStorage } from "./volume-manager.js";
 import { storeObject, readObject, deleteObject } from "./storage-service.js";
+import { runStoredAgentTask } from "./agent/agent-worker.js";
 
 const authClient = createClient(config.supabaseUrl, config.supabasePublishableKey, {
   realtime: { transport: webSocketTransport },
@@ -60,6 +61,40 @@ async function start(): Promise<void> {
       }
 
       const { user, supabase } = session;
+
+      const agentMatch = /^\/agent\/tasks\/([0-9a-f-]{36})\/run$/i.exec(url.pathname);
+
+      if (request.method === "POST" && agentMatch) {
+        try {
+          const task = await runStoredAgentTask(
+            user.id,
+            agentMatch[1],
+            getToken(request)!
+          );
+
+          json(response, 200, {
+            id: task.id,
+            action: task.action,
+            status: task.status,
+            result: task.result ?? null
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "";
+
+          if (
+            message === "Agent task not found" ||
+            message === "Only queued tasks can be executed" ||
+            message === "Agent permission denied or approval required" ||
+            message === "Agent action is not implemented by this worker"
+          ) {
+            json(response, 409, { error: message });
+          } else {
+            console.error("Agent task execution failed:", error);
+            json(response, 500, { error: "Agent task execution failed" });
+          }
+        }
+        return;
+      }
 
       if (request.method === "POST" && url.pathname === "/objects") {
         const stored = await storeObject(request);
