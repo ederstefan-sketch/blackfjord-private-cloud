@@ -1,30 +1,14 @@
-# Speicher- und Volume-Konzept
+# Storage layout
 
-Jedes Volume hat:
-- eine zufällige `volume_id`
-- einen Mount-Pfad außerhalb des App-Repositories
-- einen Status (`online`, `draining`, `offline`, `disabled`)
-- Kapazitäts- und Gesundheitsinformationen
-- einen eindeutigen Marker zur Erkennung des richtigen Datenträgers
+Default development root: `services/storage/data`
 
-Objekte werden ausschließlich unter zufälligen IDs gespeichert, niemals unter
-Benutzernamen oder Dateinamen.
+Objects are stored as:
+`<storage-root>/<first-two-hex-characters>/<uuid>.blob`
 
-## Migration
+The object ID is random and contains no user filename. The server API currently does not maintain a database index or user ownership mapping.
 
-1. Quell- und Zielvolume prüfen.
-2. Zielvolume als `draining`/Migrationsziel markieren.
-3. Objektdateien kopieren.
-4. SHA-256 der Quelle und des Ziels vergleichen.
-5. Datenbank-Zuordnung in einer Transaktion auf das Zielvolume umstellen.
-6. Erst nach erfolgreicher Prüfung alte Kopie löschen.
-7. Bei Fehlern bleibt die Quelle maßgeblich und unverändert.
+## Future multi-volume model
+A future database table should map opaque object IDs to volume IDs and storage-relative keys. Do not store absolute host paths in user-facing records.
 
-Niemals eine Platte abziehen, solange sie noch als aktives Volume oder als einzige
-Kopie eines Objekts registriert ist.
-
-## Backup
-
-Ein zweites Volume ist nicht automatisch ein Backup. Ein Backup muss versioniert,
-gegen versehentliches Löschen geschützt und regelmäßig auf Wiederherstellbarkeit
-getestet werden.
+## Migration safety
+Copy ciphertext, verify SHA-256 and size, update the mapping only after verification, and keep the source until the destination is confirmed. Never treat a second volume as a backup unless it has an independent backup lifecycle.

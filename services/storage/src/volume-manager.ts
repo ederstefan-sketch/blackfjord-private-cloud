@@ -1,67 +1,21 @@
-import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, readdir, stat, unlink } from "node:fs/promises";
-import { join, resolve, basename } from "node:path";
-import { pipeline } from "node:stream/promises";
+import path from "node:path";
+import { mkdir, chmod } from "node:fs/promises";
+import { config } from "./config.js";
 
-export type Volume = {
-  id: string;
-  root: string;
-  status: "online" | "draining" | "offline" | "disabled";
-};
-
-function assertSafeObjectKey(key: string): void {
-  // Opaque object IDs only; never accept user-supplied paths or filenames.
-  if (!/^[a-f0-9-]{36}$/i.test(key)) throw new Error("Invalid object key");
+export async function initializeStorage(): Promise<void> {
+  await mkdir(config.storageRoot, { recursive: true, mode: 0o700 });
+  await chmod(config.storageRoot, 0o700);
 }
 
-function objectPath(volume: Volume, key: string): string {
-  assertSafeObjectKey(key);
-  const root = resolve(volume.root);
-  const target = resolve(root, "objects", key.slice(0, 2), key);
-  if (!target.startsWith(root + "/")) throw new Error("Path escape blocked");
-  return target;
+export function getObjectPath(id: string): string {
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!uuidPattern.test(id)) throw new Error("Invalid object ID");
+
+  return path.join(config.storageRoot, id.slice(0, 2), `${id}.blob`);
 }
 
-async function sha256(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  await pipeline(createReadStream(path), async function* (source) {
-    for await (const chunk of source) hash.update(chunk as Buffer);
-  });
-  return hash.digest("hex");
-}
-
-/**
- * Copies encrypted objects between volumes and verifies the ciphertext hash.
- * Database pointer updates must happen in a separate transaction only after this
- * function succeeds. This module deliberately does not decrypt file contents.
- */
-export async function copyEncryptedObject(
-  source: Volume,
-  target: Volume,
-  objectId: string
-): Promise<{ sourceSha256: string; targetSha256: string; bytes: number }> {
-  assertSafeObjectKey(objectId);
-  if (source.status !== "online" && source.status !== "draining") {
-    throw new Error("Source volume is not readable");
-  }
-  if (target.status !== "online") throw new Error("Target volume is not online");
-
-  const src = objectPath(source, objectId);
-  const dst = objectPath(target, objectId);
-
-  await stat(src);
-  await mkdir(resolve(dst, ".."), { recursive: true });
-
-  const sourceSha256 = await sha256(src);
-  await pipeline(createReadStream(src), createWriteStream(dst, { flags: "wx" }));
-  const targetSha256 = await sha256(dst);
-
-  if (sourceSha256 !== targetSha256) {
-    await unlink(dst).catch(() => undefined);
-    throw new Error("Integrity verification failed; source remains unchanged");
-  }
-
-  const info = await stat(dst);
-  return { sourceSha256, targetSha256, bytes: info.size };
+export async function ensureObjectDirectory(id: string): Promise<string> {
+  const objectPath = getObjectPath(id);
+  await mkdir(path.dirname(objectPath), { recursive: true, mode: 0o700 });
+  return objectPath;
 }
