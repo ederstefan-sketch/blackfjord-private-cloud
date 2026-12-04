@@ -15,10 +15,10 @@ import {
 dotenv.config({ path: ".env" });
 
 async function run() {
-  const url = process.env.SUPABASE_URL!;
-  const key = process.env.SUPABASE_PUBLISHABLE_KEY!;
-  const email = process.env.TEST_EMAIL!;
-  const password = process.env.TEST_PASSWORD!;
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_PUBLISHABLE_KEY;
+  const email = process.env.TEST_EMAIL;
+  const password = process.env.TEST_PASSWORD;
 
   if (!url || !key || !email || !password) {
     throw new Error("Supabase-Testkonfiguration fehlt");
@@ -33,6 +33,8 @@ async function run() {
     }
   });
 
+  let ownerId: string | null = null;
+  let accessToken: string | null = null;
   const taskIds: string[] = [];
 
   try {
@@ -45,8 +47,8 @@ async function run() {
       throw error ?? new Error("Anmeldung fehlgeschlagen");
     }
 
-    const ownerId = data.user.id;
-    const token = data.session.access_token;
+    ownerId = data.user.id;
+    accessToken = data.session.access_token;
 
     console.log("1. Supabase-Anmeldung: OK");
 
@@ -54,7 +56,7 @@ async function run() {
       ownerId,
       "system.health",
       "full",
-      token,
+      accessToken,
       { source: "worker-live-test" }
     );
 
@@ -63,7 +65,7 @@ async function run() {
     const healthResult = await runStoredAgentTask(
       ownerId,
       healthTask.id,
-      token
+      accessToken
     );
 
     assert.equal(healthResult.status, "completed");
@@ -74,7 +76,7 @@ async function run() {
       ownerId,
       "storage.inspect",
       "full",
-      token,
+      accessToken,
       { source: "worker-live-test" }
     );
 
@@ -83,7 +85,7 @@ async function run() {
     const storageResult = await runStoredAgentTask(
       ownerId,
       storageTask.id,
-      token
+      accessToken
     );
 
     assert.equal(storageResult.status, "completed");
@@ -97,8 +99,18 @@ async function run() {
 
     console.log("5. Ergebnisse in Supabase gespeichert: OK");
   } finally {
-    if (dataSession) {}
+    if (ownerId && accessToken) {
+      for (const taskId of taskIds) {
+        await deleteStoredAgentTask(ownerId, taskId, accessToken)
+          .catch(error => console.error("Testbereinigung fehlgeschlagen:", error));
+      }
+    }
+
+    await supabase.auth.signOut();
   }
 }
 
-let dataSession: { ownerId: string; token: string } | null = null;
+run().catch(error => {
+  console.error("AGENT-WORKER-TEST FEHLGESCHLAGEN:", error.message ?? error);
+  process.exitCode = 1;
+});
