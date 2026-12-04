@@ -6,6 +6,11 @@ import { config } from "./config.js";
 import { initializeStorage } from "./volume-manager.js";
 import { storeObject, readObject, deleteObject } from "./storage-service.js";
 import { runStoredAgentTask } from "./agent/agent-worker.js";
+import {
+  listStoredAgentTasks,
+  getStoredAgentTask,
+  updateStoredAgentTaskStatus
+} from "./agent/agent-task-store.js";
 
 const authClient = createClient(config.supabaseUrl, config.supabasePublishableKey, {
   realtime: { transport: webSocketTransport },
@@ -93,6 +98,74 @@ async function start(): Promise<void> {
             json(response, 500, { error: "Agent task execution failed" });
           }
         }
+        return;
+      }
+
+      if (request.method === "GET" && url.pathname === "/agent/tasks") {
+        const tasks = await listStoredAgentTasks(user.id, getToken(request)!);
+        json(response, 200, { tasks });
+        return;
+      }
+
+      const approvalMatch = /^\/agent\/tasks\/([0-9a-f-]{36})\/approve$/i.exec(url.pathname);
+
+      if (request.method === "POST" && approvalMatch) {
+        const taskId = approvalMatch[1];
+        const task = await getStoredAgentTask(user.id, taskId, getToken(request)!);
+
+        if (!task) {
+          json(response, 404, { error: "Agent task not found" });
+          return;
+        }
+
+        if (task.status !== "waiting_for_approval") {
+          json(response, 409, { error: "Task is not waiting for approval" });
+          return;
+        }
+
+        const approved = await updateStoredAgentTaskStatus(
+          user.id,
+          taskId,
+          "queued",
+          getToken(request)!
+        );
+
+        json(response, 200, {
+          id: approved.id,
+          status: approved.status,
+          approved: true
+        });
+        return;
+      }
+
+      const cancelMatch = /^\/agent\/tasks\/([0-9a-f-]{36})\/cancel$/i.exec(url.pathname);
+
+      if (request.method === "POST" && cancelMatch) {
+        const taskId = cancelMatch[1];
+        const task = await getStoredAgentTask(user.id, taskId, getToken(request)!);
+
+        if (!task) {
+          json(response, 404, { error: "Agent task not found" });
+          return;
+        }
+
+        if (task.status !== "waiting_for_approval" && task.status !== "queued") {
+          json(response, 409, { error: "Task cannot be cancelled in its current state" });
+          return;
+        }
+
+        const cancelled = await updateStoredAgentTaskStatus(
+          user.id,
+          taskId,
+          "cancelled",
+          getToken(request)!
+        );
+
+        json(response, 200, {
+          id: cancelled.id,
+          status: cancelled.status,
+          cancelled: true
+        });
         return;
       }
 
