@@ -4,6 +4,7 @@ import {
   downloadEncryptedDirectory,
   deleteEncryptedDirectory
 } from "./directory-storage.js";
+import { requestStorageCapability } from "./mesh-capability.js";
 import {
   getDirectoryPointer,
   saveDirectoryPointer,
@@ -17,6 +18,8 @@ export interface DirectorySyncConfig {
   accessToken: string;
   supabaseUrl: string;
   publishableKey: string;
+  gatewayUrl: string;
+  nodeId: string;
 }
 
 export interface DirectorySyncResult {
@@ -35,11 +38,16 @@ export async function syncDirectory(
     config.accessToken
   );
 
+  const uploadCapability = await requestStorageCapability(
+    config.gatewayUrl, config.accessToken, config.nodeId, "upload"
+  );
+
   const uploaded = await uploadEncryptedDirectory(
     manifest,
     config.vaultKey,
     config.storageUrl,
-    config.accessToken
+    config.accessToken,
+    uploadCapability
   );
 
   try {
@@ -51,11 +59,18 @@ export async function syncDirectory(
       config.accessToken
     );
   } catch (error) {
-    await deleteEncryptedDirectory(
-      uploaded.objectKey,
-      config.storageUrl,
-      config.accessToken
-    ).catch(() => {});
+    const cleanupCapability = await requestStorageCapability(
+      config.gatewayUrl, config.accessToken, config.nodeId, "delete"
+    ).catch(() => "");
+
+    if (cleanupCapability) {
+      await deleteEncryptedDirectory(
+        uploaded.objectKey,
+        config.storageUrl,
+        config.accessToken,
+        cleanupCapability
+      ).catch(() => {});
+    }
     throw error;
   }
 
@@ -63,10 +78,15 @@ export async function syncDirectory(
 
   if (previous && previous.objectKey !== uploaded.objectKey) {
     try {
+      const deleteCapability = await requestStorageCapability(
+        config.gatewayUrl, config.accessToken, config.nodeId, "delete"
+      );
+
       await deleteEncryptedDirectory(
         previous.objectKey,
         config.storageUrl,
-        config.accessToken
+        config.accessToken,
+        deleteCapability
       );
     } catch {
       previousObjectDeleted = false;
@@ -91,11 +111,16 @@ export async function loadDirectory(
 
   if (!pointer) return null;
 
+  const readCapability = await requestStorageCapability(
+    config.gatewayUrl, config.accessToken, config.nodeId, "read"
+  );
+
   return downloadEncryptedDirectory(
     pointer.objectKey,
     config.vaultKey,
     config.storageUrl,
-    config.accessToken
+    config.accessToken,
+    readCapability
   );
 }
 
@@ -118,9 +143,14 @@ export async function deleteDirectory(
     config.accessToken
   );
 
+  const deleteCapability = await requestStorageCapability(
+    config.gatewayUrl, config.accessToken, config.nodeId, "delete"
+  );
+
   await deleteEncryptedDirectory(
     pointer.objectKey,
     config.storageUrl,
-    config.accessToken
+    config.accessToken,
+    deleteCapability
   );
 }

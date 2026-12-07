@@ -43,7 +43,8 @@ export async function uploadEncryptedFile(
   file: File,
   vaultKey: CryptoKey,
   baseUrl: string,
-  accessToken: string
+  accessToken: string,
+  capability: string
 ): Promise<StorageUploadResult> {
   const encrypted = await encryptFileForVault(file, vaultKey);
   const stored = await serializeEncryptedFile(encrypted);
@@ -54,6 +55,7 @@ export async function uploadEncryptedFile(
     method: "POST",
     headers: {
       ...authorization(accessToken),
+      "X-BF-Capability": capability,
       "Content-Type": "application/octet-stream",
       "Cache-Control": "no-store"
     },
@@ -92,13 +94,17 @@ export async function downloadEncryptedFile(
   filename: string,
   mimeType: string,
   baseUrl: string,
-  accessToken: string
+  accessToken: string,
+  capability: string
 ): Promise<File> {
   const response = await fetch(
     apiUrl(baseUrl, `/objects/${encodeURIComponent(objectKey)}`),
     {
       method: "GET",
-      headers: authorization(accessToken),
+      headers: {
+        ...authorization(accessToken),
+        "X-BF-Capability": capability
+      },
       cache: "no-store"
     }
   );
@@ -130,13 +136,17 @@ export async function downloadEncryptedFile(
 export async function deleteStoredFile(
   objectKey: string,
   baseUrl: string,
-  accessToken: string
+  accessToken: string,
+  capability: string
 ): Promise<void> {
   const response = await fetch(
     apiUrl(baseUrl, `/objects/${encodeURIComponent(objectKey)}`),
     {
       method: "DELETE",
-      headers: authorization(accessToken),
+      headers: {
+        ...authorization(accessToken),
+        "X-BF-Capability": capability
+      },
       cache: "no-store"
     }
   );

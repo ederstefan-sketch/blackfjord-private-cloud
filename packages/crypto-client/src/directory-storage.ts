@@ -41,7 +41,8 @@ export async function uploadEncryptedDirectory(
   manifest: DirectoryManifest,
   vaultKey: CryptoKey,
   baseUrl: string,
-  accessToken: string
+  accessToken: string,
+  capability: string
 ): Promise<DirectoryUploadResult> {
   const encrypted = await encryptDirectory(manifest, vaultKey);
   const payload = JSON.stringify(encrypted);
@@ -50,6 +51,7 @@ export async function uploadEncryptedDirectory(
     method: "POST",
     headers: {
       ...authorization(accessToken),
+      "X-BF-Capability": capability,
       "Content-Type": "application/octet-stream",
       "Cache-Control": "no-store"
     },
@@ -86,13 +88,17 @@ export async function downloadEncryptedDirectory(
   objectKey: string,
   vaultKey: CryptoKey,
   baseUrl: string,
-  accessToken: string
+  accessToken: string,
+  capability: string
 ): Promise<DirectoryManifest> {
   const response = await fetch(
     apiUrl(baseUrl, `/objects/${encodeURIComponent(objectKey)}`),
     {
       method: "GET",
-      headers: authorization(accessToken),
+      headers: {
+        ...authorization(accessToken),
+        "X-BF-Capability": capability
+      },
       cache: "no-store"
     }
   );
@@ -115,7 +121,8 @@ export async function downloadEncryptedDirectory(
 export async function deleteEncryptedDirectory(
   objectKey: string,
   baseUrl: string,
-  accessToken: string
+  accessToken: string,
+  capability: string
 ): Promise<void> {
-  await deleteStoredFile(objectKey, baseUrl, accessToken);
+  await deleteStoredFile(objectKey, baseUrl, accessToken, capability);
 }
