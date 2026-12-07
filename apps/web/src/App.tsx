@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { createClient, type Session } from "@supabase/supabase-js";
 import {
   createPasswordVault,
-  unlockPasswordVault
+  unlockRecoveryVault,
+  type PasswordVaultRecord
 } from "../../../packages/crypto-client/src/password-vault.js";
 import {
   trustCurrentDevice,
@@ -78,7 +79,12 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
+
+  const [vaultRecord, setVaultRecord] = useState<PasswordVaultRecord | null>(null);
   const [vaultKey, setVaultKey] = useState<CryptoKey | null>(null);
+  const [pendingVaultKey, setPendingVaultKey] = useState<CryptoKey | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryInput, setRecoveryInput] = useState("");
   const [credentialsLoading, setCredentialsLoading] = useState(false);
   const [vaultError, setVaultError] = useState("");
   const [vaultBusy, setVaultBusy] = useState(false);
@@ -110,9 +116,11 @@ function App() {
 
   useEffect(() => {
     if (!session) {
+      setVaultRecord(null);
       setVaultKey(null);
+      setPendingVaultKey(null);
+      setRecoveryCode("");
       setCredentialsLoading(false);
-      setVaultError("");
       return;
     }
 
@@ -122,6 +130,8 @@ function App() {
       setCredentialsLoading(true);
       setVaultError("");
       setVaultKey(null);
+      setPendingVaultKey(null);
+      setRecoveryCode("");
 
       try {
         const record = await loadVaultCredentials(
@@ -130,44 +140,31 @@ function App() {
           session!.access_token
         );
 
-        let key: CryptoKey | null = null;
-
-        if (record) {
-          if (password) {
-            key = await unlockPasswordVault(password, record);
-            await trustCurrentDevice(session!.user.id, key);
-          } else {
-            key = await unlockTrustedDevice(session!.user.id);
-            if (!key) {
-              throw new Error("Bitte melde dich erneut mit deinem E-Mail-Passwort an.");
-            }
-          }
-        } else {
-          if (!password) {
-            throw new Error("Bitte melde dich erneut mit deinem E-Mail-Passwort an.");
-          }
-
-          const created = await createPasswordVault(password);
-          await createVaultCredentials(
-            session!.user.id,
-            created.record,
-            SUPABASE_URL,
-            SUPABASE_KEY,
-            session!.access_token
-          );
-          key = created.vaultKey;
-          await trustCurrentDevice(session!.user.id, key);
+        if (active) {
+          setVaultRecord(record);
+          setRecoveryInput("");
         }
 
-        if (active && key) {
-          setVaultKey(key);
-          setPassword("");
-          setVaultError("");
+        if (active && record) {
+          try {
+            const trustedKey = await unlockTrustedDevice(session!.user.id);
+            if (active && trustedKey) {
+              setVaultKey(trustedKey);
+            }
+          } catch {
+            if (active) {
+              setVaultError(
+                "Dieses Gerät konnte nicht automatisch entsperrt werden. Bitte verwende deinen Recovery-Code."
+              );
+            }
+          }
         }
       } catch (error) {
         if (active) {
           setVaultError(
-            error instanceof Error ? error.message : "Der Vault konnte nicht geöffnet werden."
+            error instanceof Error
+              ? error.message
+              : "Tresor-Daten konnten nicht geladen werden."
           );
         }
       } finally {
@@ -175,9 +172,13 @@ function App() {
       }
     }
 
-    void loadCredentials();
-    return () => { active = false; };
+    loadCredentials();
+
+    return () => {
+      active = false;
+    };
   }, [session]);
+
   useEffect(() => {
     if (!session || !vaultKey) {
       setOverview(null);
@@ -384,15 +385,94 @@ function App() {
     });
 
     if (error) {
-      setLoginError("Supabase: " + error.message);
+      setLoginError("Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.");
     }
 
     setVaultBusy(false);
   }
 
+  async function createVault() {
+    if (!session) return;
+
+    setVaultBusy(true);
+    setVaultError("");
+
+    try {
+      const randomSecret = Array.from(
+        crypto.getRandomValues(new Uint8Array(32)),
+        byte => byte.toString(16).padStart(2, "0")
+      ).join("");
+
+      const created = await createPasswordVault(randomSecret);
+
+      await createVaultCredentials(
+        session.user.id,
+        created.record,
+        SUPABASE_URL,
+        SUPABASE_KEY,
+        session.access_token
+      );
+
+      setVaultRecord(created.record);
+      setPendingVaultKey(created.vaultKey);
+      setRecoveryCode(created.recoveryCode);
+    } catch (error) {
+      setVaultError(
+        error instanceof Error
+          ? error.message
+          : "Der Tresor konnte nicht eingerichtet werden."
+      );
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  async function unlockWithRecovery(event: React.FormEvent) {
+    event.preventDefault();
+
+    if (!vaultRecord) return;
+
+    setVaultBusy(true);
+    setVaultError("");
+
+    try {
+      const key = await unlockRecoveryVault(recoveryInput.trim(), vaultRecord);
+      await trustCurrentDevice(session!.user.id, key);
+      setVaultKey(key);
+      setRecoveryInput("");
+      setVaultError("");
+    } catch {
+      setVaultError("Recovery-Code ungültig.");
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  async function confirmRecoverySaved() {
+    if (!pendingVaultKey || !session) return;
+
+    setVaultBusy(true);
+    setVaultError("");
+
+    try {
+      await trustCurrentDevice(session.user.id, pendingVaultKey);
+      setVaultKey(pendingVaultKey);
+      setPendingVaultKey(null);
+      setRecoveryCode("");
+    } catch {
+      setVaultError(
+        "Dieses Gerät konnte nicht sicher gespeichert werden. Bitte prüfe, ob dein Browser lokalen Speicher erlaubt."
+      );
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
   async function signOut() {
     setVaultKey(null);
-    setPassword("");
+    setPendingVaultKey(null);
+    setRecoveryCode("");
+    setVaultRecord(null);
     setOverview(null);
     setPage("dashboard");
     await supabase.auth.signOut();
@@ -473,23 +553,24 @@ function App() {
     return (
       <div className="loading-screen">
         <div className="vault-mark">B</div>
-        <span>DEIN VAULT WIRD GEÖFFNET</span>
+        <span>DEIN VAULT WIRD GELADEN</span>
       </div>
     );
   }
 
-  if (vaultError && !vaultKey) {
+  if (vaultError && !vaultRecord && !credentialsLoading) {
     return (
       <main className="login-screen">
         <div className="login-panel">
           {renderBrand()}
           <div className="login-copy">
             <span className="eyebrow">BLACKFJORD VAULT</span>
-            <h1>Vault kann<br />nicht geöffnet werden.</h1>
-            <p>{vaultError}</p>
+            <h1>Verbindung<br />nicht möglich.</h1>
+            <p>Die verschlüsselten Tresor-Daten konnten nicht geladen werden.</p>
           </div>
-          <button className="primary-button" onClick={() => void signOut()}>
-            Zur Anmeldung <span>→</span>
+          <p className="error-message">{vaultError}</p>
+          <button className="primary-button" onClick={() => signOut()}>
+            Abmelden <span>→</span>
           </button>
         </div>
         {renderLoginArt()}
@@ -497,12 +578,93 @@ function App() {
     );
   }
 
-  if (!vaultKey) {
+  if (pendingVaultKey && recoveryCode) {
     return (
-      <div className="loading-screen">
-        <div className="vault-mark">B</div>
-        <span>BLACKFJORD VAULT</span>
-      </div>
+      <main className="login-screen">
+        <div className="login-panel">
+          {renderBrand()}
+          <div className="login-copy">
+            <span className="eyebrow">WICHTIGER SICHERHEITSSCHRITT</span>
+            <h1>Dein Recovery-<br />Code.</h1>
+            <p>Mit diesem Code kannst du deinen Vault auch dann öffnen, wenn du dein Tresor-Passwort verlierst. Bewahre ihn sicher und getrennt auf.</p>
+          </div>
+          <div className="recovery-code">{recoveryCode}</div>
+          <p className="muted-note">Dieser Code wird nur jetzt angezeigt. Wir speichern ihn nicht.</p>
+          <button className="primary-button" onClick={confirmRecoverySaved}>
+            Ich habe den Code sicher notiert <span>→</span>
+          </button>
+          <div className="login-foot"><span className="secure-dot" /> Recovery-Code niemals weitergeben</div>
+        </div>
+        {renderLoginArt()}
+      </main>
+    );
+  }
+
+  if (!vaultKey) {
+    const isSetup = !vaultRecord;
+
+    return (
+      <main className="login-screen">
+        <div className="login-panel">
+          {renderBrand()}
+
+          <div className="login-copy">
+            <span className="eyebrow">
+              {isSetup ? "DEIN PERSÖNLICHER TRESOR" : "NEUES ODER NICHT FREIGEGEBENES GERÄT"}
+            </span>
+            <h1>
+              {isSetup
+                ? <>Dein Tresor<br />wird eingerichtet.</>
+                : <>Gerät<br />freigeben.</>}
+            </h1>
+            <p>
+              {isSetup
+                ? "Wir richten deinen verschlüsselten Tresor ein. Du brauchst kein zweites Passwort."
+                : "Gib deinen einmaligen Recovery-Code ein, um dieses Gerät freizugeben."}
+            </p>
+          </div>
+
+          {isSetup ? (
+            <div className="login-form">
+              {vaultError && <p className="error-message">{vaultError}</p>}
+              <button
+                type="button"
+                className="primary-button"
+                disabled={vaultBusy}
+                onClick={() => void createVault()}
+              >
+                {vaultBusy ? "Tresor wird erstellt ..." : "Tresor einrichten"}
+                <span>→</span>
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={unlockWithRecovery} className="login-form">
+              <label>Recovery-Code</label>
+              <input
+                type="text"
+                value={recoveryInput}
+                onChange={e => setRecoveryInput(e.target.value)}
+                placeholder="Recovery-Code eingeben"
+                required
+                autoComplete="off"
+              />
+              {vaultError && <p className="error-message">{vaultError}</p>}
+              <button className="primary-button" disabled={vaultBusy}>
+                {vaultBusy ? "Gerät wird freigegeben ..." : "Gerät freigeben"}
+                <span>→</span>
+              </button>
+            </form>
+          )}
+
+          <div className="login-foot">
+            <span className="secure-dot" />
+            {isSetup
+              ? "Dein Verschlüsselungsschlüssel bleibt unter deiner Kontrolle"
+              : "Der Recovery-Code wird nicht gespeichert"}
+          </div>
+        </div>
+        {renderLoginArt()}
+      </main>
     );
   }
 
