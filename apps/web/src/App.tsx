@@ -101,6 +101,20 @@ function App() {
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState("");
   const [filesNotice, setFilesNotice] = useState("");
+  const [users, setUsers] = useState<Array<{
+    id: string;
+    email: string;
+    created_at: string;
+    last_sign_in_at: string | null;
+    banned_until: string | null;
+  }>>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState("");
+  const [usersNotice, setUsersNotice] = useState("");
+  const [isVaultAdmin, setIsVaultAdmin] = useState<boolean | null>(null);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
+
 
 
   useEffect(() => {
@@ -375,6 +389,86 @@ function App() {
       setFilesError(error instanceof Error ? error.message : "Löschen fehlgeschlagen.");
     } finally { setFilesBusy(false); }
   }
+
+
+  async function loadVaultUsers() {
+    if (!session) return;
+    setUsersLoading(true);
+    setUsersError("");
+
+    try {
+      const response = await fetch(`${SUPABASE_URL}/functions/v1/vault-users`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          apikey: SUPABASE_KEY,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ action: "list" }),
+        cache: "no-store"
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (response.status === 403) {
+        setIsVaultAdmin(false);
+        setUsers([]);
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(data.error || `Benutzerabfrage fehlgeschlagen (${response.status})`);
+      }
+
+      setIsVaultAdmin(true);
+      setUsers(Array.isArray(data.users) ? data.users : []);
+    } catch (error) {
+      setUsersError(error instanceof Error ? error.message : "Benutzer konnten nicht geladen werden.");
+    } finally {
+      setUsersLoading(false);
+    }
+  }
+
+  async function inviteVaultUser(event: React.FormEvent) {
+    event.preventDefault();
+    if (!session || !inviteEmail.trim()) return;
+
+    setInviteBusy(true);
+    setUsersError("");
+    setUsersNotice("");
+
+    try {
+      const response = await fetch(`${SUPABASE_URL}/functions/v1/vault-users`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          apikey: SUPABASE_KEY,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          action: "invite",
+          email: inviteEmail.trim()
+        })
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Einladung konnte nicht versendet werden.");
+
+      setInviteEmail("");
+      setUsersNotice(`Einladung an ${data.user?.email || "den Benutzer"} wurde versendet.`);
+      await loadVaultUsers();
+    } catch (error) {
+      setUsersError(error instanceof Error ? error.message : "Einladung fehlgeschlagen.");
+    } finally {
+      setInviteBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (page === "users" && session && vaultKey) {
+      void loadVaultUsers();
+    }
+  }, [page, session, vaultKey]);
 
   async function signIn(event: React.FormEvent) {
     event.preventDefault();
@@ -866,7 +960,81 @@ function App() {
             </section>
           )}
 
-          {page !== "dashboard" && page !== "agent" && page !== "files" && (
+
+          {page === "users" && (
+            <section className="coming-panel" style={{ textAlign: "left", maxWidth: 900 }}>
+              <span className="eyebrow">ZUGRIFFSVERWALTUNG</span>
+              <h2>Benutzer & Zugriff</h2>
+              <p>Dein Konto ist der einzige Administrator. Eingeladene Konten erhalten normale Benutzerrechte.</p>
+
+              {usersLoading && <p className="muted-note">Benutzer werden geladen …</p>}
+              {usersError && <div className="notice error-message">{usersError}</div>}
+              {usersNotice && <div className="notice">{usersNotice}</div>}
+
+              {isVaultAdmin === false && (
+                <div className="notice">
+                  Dieser Bereich ist nur für den Vault-Administrator zugänglich.
+                </div>
+              )}
+
+              {isVaultAdmin && (
+                <>
+                  <div style={{ marginTop: 24, padding: 18, border: "1px solid rgba(255,255,255,0.12)", borderRadius: 14 }}>
+                    <h3>Benutzer einladen</h3>
+                    <form onSubmit={inviteVaultUser} style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
+                      <input
+                        type="email"
+                        value={inviteEmail}
+                        onChange={event => setInviteEmail(event.target.value)}
+                        placeholder="E-Mail-Adresse"
+                        required
+                        style={{ flex: "1 1 240px", minWidth: 0 }}
+                      />
+                      <button className="primary-button" disabled={inviteBusy}>
+                        {inviteBusy ? "Wird versendet …" : "Einladung senden"}
+                      </button>
+                    </form>
+                    <p className="muted-note">Neue Benutzer erhalten einen eigenen, privaten Vault. Admin-Rechte können hier nicht vergeben werden.</p>
+                  </div>
+
+                  <div style={{ marginTop: 26 }}>
+                    <div className="section-title">
+                      <h2>Registrierte Benutzer</h2>
+                      <span>{users.length} KONTO/KONTEN</span>
+                    </div>
+
+                    {users.map(user => (
+                      <div key={user.id} style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        padding: "14px 4px",
+                        borderBottom: "1px solid rgba(255,255,255,0.09)",
+                        flexWrap: "wrap"
+                      }}>
+                        <div>
+                          <strong>{user.email || "Ohne E-Mail-Adresse"}</strong>
+                          <small className="muted-note" style={{ display: "block" }}>
+                            Erstellt: {new Date(user.created_at).toLocaleDateString("de-AT")}
+                          </small>
+                        </div>
+                        <span className="available-pill">
+                          {user.id === session?.user.id ? "ADMIN" : "BENUTZER"}
+                        </span>
+                      </div>
+                    ))}
+
+                    {!usersLoading && users.length === 0 && (
+                      <p className="muted-note">Noch keine Benutzer vorhanden.</p>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+
+          {page !== "dashboard" && page !== "agent" && page !== "files" && page !== "users" && (
             <section className="coming-panel">
               <div className="coming-icon">{current.icon}</div>
               <span className="eyebrow">BEREICH VORBEREITET</span>
