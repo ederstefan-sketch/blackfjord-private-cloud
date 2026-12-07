@@ -32,7 +32,7 @@ const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 const MESH_GATEWAY_URL = import.meta.env.VITE_MESH_GATEWAY_URL || "https://api.vault.blackfjord.at";
 const STORAGE_NODE_URL = import.meta.env.VITE_STORAGE_NODE_URL || "";
 
-type Page = "dashboard" | "files" | "agent" | "family" | "storage" | "settings";
+type Page = "dashboard" | "files" | "agent" | "shares" | "users" | "storage" | "settings";
 
 type Overview = {
   status: string;
@@ -57,7 +57,8 @@ const navigation: { id: Page; icon: string; label: string }[] = [
   { id: "dashboard", icon: "⌂", label: "Übersicht" },
   { id: "files", icon: "▤", label: "Meine Dateien" },
   { id: "agent", icon: "✳", label: "Agent Center" },
-  { id: "family", icon: "♧", label: "Familie & Benutzer" },
+  { id: "shares", icon: "↗", label: "Freigaben" },
+  { id: "users", icon: "♧", label: "Benutzer & Zugriff" },
   { id: "storage", icon: "▣", label: "Speicher & System" },
   { id: "settings", icon: "⚙", label: "Einstellungen" }
 ];
@@ -66,7 +67,8 @@ const descriptions: Record<Page, string> = {
   dashboard: "Dein persönlicher, geschützter Speicherplatz.",
   files: "Fotos, Videos und Dokumente an einem Ort.",
   agent: "Dein digitaler Assistent für technische Aufgaben.",
-  family: "Benutzer und Zugriffsrechte verwalten.",
+  shares: "Dateien und Ordner, die ausdrücklich mit dir geteilt wurden.",
+  users: "Benutzerkonten und Zugriffsrechte verwalten.",
   storage: "Speicherplatz und Systemzustand im Blick.",
   settings: "Sicherheit und persönliche Einstellungen."
 };
@@ -748,9 +750,13 @@ function App() {
                   <div className="card-icon agent-icon">✳</div><span className="card-overline">ASSISTENZ</span>
                   <h3>Agent Center</h3><p>Systemprüfungen und Agent-Aufgaben.</p><span className="card-arrow">↗</span>
                 </button>
-                <button className="dashboard-card" onClick={() => setPage("family")}>
-                  <div className="card-icon">♧</div><span className="card-overline">ZUGRIFF</span>
-                  <h3>Familie & Benutzer</h3><p>Deine Benutzer und Berechtigungen.</p><span className="card-arrow">↗</span>
+                <button className="dashboard-card" onClick={() => setPage("shares")}>
+                  <div className="card-icon">↗</div><span className="card-overline">DATEIZUGRIFF</span>
+                  <h3>Freigaben</h3><p>Mit dir geteilte Dateien und Ordner.</p><span className="card-arrow">↗</span>
+                </button>
+                <button className="dashboard-card" onClick={() => setPage("users")}>
+                  <div className="card-icon">♧</div><span className="card-overline">VERWALTUNG</span>
+                  <h3>Benutzer & Zugriff</h3><p>Benutzerkonten und Berechtigungen.</p><span className="card-arrow">↗</span>
                 </button>
                 <button className="dashboard-card" onClick={() => setPage("storage")}>
                   <div className="card-icon">▣</div><span className="card-overline">INFRASTRUKTUR</span>
