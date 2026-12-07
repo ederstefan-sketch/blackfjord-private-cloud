@@ -126,7 +126,7 @@ async function main() {
       nonce: challenge.nonce,
       nodeId,
       label: os.hostname(),
-      platform: process.platform,
+      platform: process.platform === "darwin" ? "macos" : process.platform,
       publicKey: identity.publicKey,
       signature
     })
