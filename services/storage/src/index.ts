@@ -52,6 +52,28 @@ async function start(): Promise<void> {
 
   const server = http.createServer(async (request, response) => {
     try {
+      const origin = request.headers.origin;
+      const allowedOrigin = "https://vault.blackfjord.at";
+
+      if (origin === allowedOrigin) {
+        response.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+        response.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+        response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+        response.setHeader("Access-Control-Max-Age", "600");
+        response.setHeader("Vary", "Origin");
+      }
+
+      if (request.method === "OPTIONS") {
+        if (origin !== allowedOrigin) {
+          response.writeHead(403);
+          response.end();
+          return;
+        }
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+
       const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
 
       if (request.method === "GET" && url.pathname === "/health") {
