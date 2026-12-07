@@ -137,12 +137,30 @@ async function verifyCapability(req, session, expectedScope) {
     ) return false;
 
     const publicKey = crypto.createPublicKey(TICKET_PUBLIC_KEY);
-    return crypto.verify(
+    const signatureValid = crypto.verify(
       null,
       Buffer.from(parts[0], "utf8"),
       publicKey,
       signature
     );
+
+    if (!signatureValid) return false;
+
+    // Jede vom Gateway ausgestellte Capability-ID darf nur einmal verwendet werden.
+    try {
+      await supabase("/rest/v1/storage_capability_uses", session.token, {
+        method: "POST",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          jti: claims.jti,
+          owner_id: session.user.id,
+          expires_at: new Date(claims.exp * 1000).toISOString()
+        })
+      });
+      return true;
+    } catch {
+      return false;
+    }
   } catch {
     return false;
   }
@@ -222,6 +240,12 @@ async function handle(req, res) {
   }
 
   if (req.method === "GET" && url.pathname === "/info") {
+    const infoSession = await authenticate(req);
+    if (!infoSession) {
+      json(res, 401, { error: "Authentication required" });
+      return;
+    }
+
     const stats = await fs.statfs(DATA);
     const total = Number(stats.blocks) * Number(stats.bsize);
     const free = Number(stats.bavail) * Number(stats.bsize);
@@ -251,9 +275,9 @@ async function handle(req, res) {
 
   if (req.method === "POST" && url.pathname === "/objects") {
     requiredScope = "upload";
-  } else if (req.method === "GET" && /^\/objects\/[0-9a-f-]{36}$/i.test(url.pathname)) {
+  } else if (req.method === "GET" && /^\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(url.pathname)) {
     requiredScope = "read";
-  } else if (req.method === "DELETE" && /^\/objects\/[0-9a-f-]{36}$/i.test(url.pathname)) {
+  } else if (req.method === "DELETE" && /^\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(url.pathname)) {
     requiredScope = "delete";
   }
 
@@ -301,7 +325,7 @@ async function handle(req, res) {
     return;
   }
 
-  const match = /^\/objects\/([0-9a-f-]{36})$/i.exec(url.pathname);
+  const match = /^\/objects\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.exec(url.pathname);
   if (!match) {
     json(res, 404, { error: "Not found" });
     return;
@@ -318,7 +342,17 @@ async function handle(req, res) {
   const filename = objectPath(id);
 
   if (req.method === "GET") {
-    const details = await fs.stat(filename);
+    let details;
+    try {
+      details = await fs.stat(filename);
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        json(res, 404, { error: "Stored object file not found" });
+        return;
+      }
+      throw error;
+    }
+
     res.writeHead(200, {
       "Content-Type": "application/octet-stream",
       "Content-Length": details.size,
@@ -330,6 +364,14 @@ async function handle(req, res) {
   }
 
   if (req.method === "DELETE") {
+    // Erst Datei entfernen. Bei einem fehlenden Blob wird der Metadatensatz
+    // trotzdem bereinigt; bei anderen Dateisystemfehlern bleibt er erhalten.
+    try {
+      await fs.unlink(filename);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+
     await supabase(
       `/rest/v1/storage_objects?owner_id=eq.${encodeURIComponent(session.user.id)}` +
       `&storage_node_id=eq.${encodeURIComponent(session.storageNodeId)}` +
@@ -337,7 +379,6 @@ async function handle(req, res) {
       session.token,
       { method: "DELETE" }
     );
-    await fs.unlink(filename);
     json(res, 200, { deleted: true });
     return;
   }
