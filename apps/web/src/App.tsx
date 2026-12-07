@@ -384,7 +384,7 @@ function App() {
     });
 
     if (error) {
-      setLoginError("Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.");
+      setLoginError("Supabase: " + error.message);
     }
 
     setVaultBusy(false);
