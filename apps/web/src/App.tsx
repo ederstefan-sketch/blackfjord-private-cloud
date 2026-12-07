@@ -114,6 +114,7 @@ function App() {
   const [isVaultAdmin, setIsVaultAdmin] = useState<boolean | null>(null);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteBusy, setInviteBusy] = useState(false);
+  const [deleteBusyUserId, setDeleteBusyUserId] = useState("");
 
 
 
@@ -461,6 +462,49 @@ function App() {
       setUsersError(error instanceof Error ? error.message : "Einladung fehlgeschlagen.");
     } finally {
       setInviteBusy(false);
+    }
+  }
+
+  async function deleteVaultUser(user: typeof users[number]) {
+    if (!session || !user.id || !user.email) return;
+
+    const confirmed = window.confirm(
+      `Benutzerkonto ${user.email} wirklich dauerhaft löschen?`
+    );
+    if (!confirmed) return;
+
+    setDeleteBusyUserId(user.id);
+    setUsersError("");
+    setUsersNotice("");
+
+    try {
+      const response = await fetch(`${SUPABASE_URL}/functions/v1/vault-users`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          apikey: SUPABASE_KEY,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          action: "delete",
+          userId: user.id,
+          email: user.email
+        })
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || "Benutzer konnte nicht gelöscht werden.");
+      }
+
+      setUsersNotice(`Benutzerkonto ${user.email} wurde gelöscht.`);
+      await loadVaultUsers();
+    } catch (error) {
+      setUsersError(
+        error instanceof Error ? error.message : "Löschen fehlgeschlagen."
+      );
+    } finally {
+      setDeleteBusyUserId("");
     }
   }
 
@@ -1019,9 +1063,20 @@ function App() {
                             Erstellt: {new Date(user.created_at).toLocaleDateString("de-AT")}
                           </small>
                         </div>
-                        <span className="available-pill">
-                          {user.id === session?.user.id ? "ADMIN" : "BENUTZER"}
-                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <span className="available-pill">
+                            {user.id === session?.user.id ? "ADMIN" : "BENUTZER"}
+                          </span>
+                          {user.id !== session?.user.id && (
+                            <button
+                              className="secondary-button"
+                              disabled={deleteBusyUserId !== ""}
+                              onClick={() => void deleteVaultUser(user)}
+                            >
+                              {deleteBusyUserId === user.id ? "Wird gelöscht …" : "Löschen"}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
 
