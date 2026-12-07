@@ -12,6 +12,7 @@ const ROOT = process.cwd();
 const DATA = path.join(os.homedir(), "BLACKFJORD-NODE-DATA");
 const OBJECTS = path.join(DATA, "objects");
 const ID_FILE = path.join(DATA, ".blackfjord-node-id");
+const TICKET_PUBLIC_KEY_FILE = path.join(DATA, ".gateway-ticket-public.pem");
 const HOST = "127.0.0.1";
 const PORT = 8790;
 const MAX_UPLOAD = 1024 * 1024 * 1024;
@@ -28,6 +29,7 @@ function envValue(name) {
 const SUPABASE_URL = envValue("VITE_SUPABASE_URL");
 const PUBLISHABLE_KEY = envValue("VITE_SUPABASE_PUBLISHABLE_KEY");
 const NODE_ID = (await fs.readFile(ID_FILE, "utf8")).trim();
+const TICKET_PUBLIC_KEY = await fs.readFile(TICKET_PUBLIC_KEY_FILE, "utf8");
 
 await fs.mkdir(OBJECTS, { recursive: true, mode: 0o700 });
 await fs.chmod(OBJECTS, 0o700);
@@ -46,7 +48,7 @@ function cors(req, res) {
   if (origin === APP_ORIGIN) {
     res.setHeader("Access-Control-Allow-Origin", APP_ORIGIN);
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-BF-Capability");
     res.setHeader("Vary", "Origin");
   }
 }
@@ -101,6 +103,49 @@ async function authenticate(req) {
   if (!Array.isArray(nodes) || !nodes[0]?.id) return null;
 
   return { user, token, storageNodeId: nodes[0].id };
+}
+
+
+async function verifyCapability(req, session, expectedScope) {
+  try {
+    const token = req.headers["x-bf-capability"];
+    if (typeof token !== "string") return false;
+
+    const parts = token.split(".");
+    if (parts.length !== 2) return false;
+
+    const payloadBytes = Buffer.from(parts[0], "base64url");
+    const signature = Buffer.from(parts[1], "base64url");
+    const claims = JSON.parse(payloadBytes.toString("utf8"));
+
+    const now = Math.floor(Date.now() / 1000);
+
+    if (
+      claims.iss !== "blackfjord-mesh-gateway" ||
+      claims.aud !== "blackfjord-storage-node" ||
+      claims.sub !== session.user.id ||
+      claims.nodeId !== NODE_ID ||
+      claims.storageNodeId !== session.storageNodeId ||
+      claims.scope !== expectedScope ||
+      !Number.isInteger(claims.iat) ||
+      !Number.isInteger(claims.exp) ||
+      claims.iat > now + 30 ||
+      claims.exp <= now ||
+      claims.exp - now > 180 ||
+      typeof claims.jti !== "string" ||
+      !claims.jti
+    ) return false;
+
+    const publicKey = crypto.createPublicKey(TICKET_PUBLIC_KEY);
+    return crypto.verify(
+      null,
+      Buffer.from(parts[0], "utf8"),
+      publicKey,
+      signature
+    );
+  } catch {
+    return false;
+  }
 }
 
 function objectPath(id) {
@@ -199,6 +244,21 @@ async function handle(req, res) {
   const session = await authenticate(req);
   if (!session) {
     json(res, 401, { error: "Authentication required or node offline" });
+    return;
+  }
+
+  let requiredScope = null;
+
+  if (req.method === "POST" && url.pathname === "/objects") {
+    requiredScope = "upload";
+  } else if (req.method === "GET" && /^\/objects\/[0-9a-f-]{36}$/i.test(url.pathname)) {
+    requiredScope = "read";
+  } else if (req.method === "DELETE" && /^\/objects\/[0-9a-f-]{36}$/i.test(url.pathname)) {
+    requiredScope = "delete";
+  }
+
+  if (requiredScope && !(await verifyCapability(req, session, requiredScope))) {
+    json(res, 403, { error: "Valid storage capability required" });
     return;
   }
 
