@@ -81,6 +81,13 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
+  const [passwordSetupRequired, setPasswordSetupRequired] = useState(
+    () => new URLSearchParams(window.location.search).get("flow") === "invite"
+  );
+  const [setupLoginPassword, setSetupLoginPassword] = useState("");
+  const [setupLoginPasswordConfirm, setSetupLoginPasswordConfirm] = useState("");
+  const [passwordSetupError, setPasswordSetupError] = useState("");
+  const [passwordSetupBusy, setPasswordSetupBusy] = useState(false);
 
   const [vaultRecord, setVaultRecord] = useState<PasswordVaultRecord | null>(null);
   const [vaultKey, setVaultKey] = useState<CryptoKey | null>(null);
@@ -531,6 +538,44 @@ function App() {
     setVaultBusy(false);
   }
 
+  async function setInitialLoginPassword(event: React.FormEvent) {
+    event.preventDefault();
+    setPasswordSetupError("");
+
+    if (setupLoginPassword.length < 12) {
+      setPasswordSetupError("Das Passwort muss mindestens 12 Zeichen haben.");
+      return;
+    }
+
+    if (setupLoginPassword !== setupLoginPasswordConfirm) {
+      setPasswordSetupError("Die beiden Passwörter stimmen nicht überein.");
+      return;
+    }
+
+    setPasswordSetupBusy(true);
+
+    try {
+      const { error } = await supabase.auth.updateUser({
+        password: setupLoginPassword
+      });
+
+      if (error) throw error;
+
+      setSetupLoginPassword("");
+      setSetupLoginPasswordConfirm("");
+      window.history.replaceState({}, document.title, window.location.pathname);
+      setPasswordSetupRequired(false);
+    } catch (error) {
+      setPasswordSetupError(
+        error instanceof Error
+          ? error.message
+          : "Das Login-Passwort konnte nicht gespeichert werden."
+      );
+    } finally {
+      setPasswordSetupBusy(false);
+    }
+  }
+
   async function createVault() {
     if (!session) return;
 
@@ -683,6 +728,54 @@ function App() {
             </button>
           </form>
           <div className="login-foot"><span className="secure-dot" /> Geschützte Verbindung</div>
+        </div>
+        {renderLoginArt()}
+      </main>
+    );
+  }
+
+  if (passwordSetupRequired && session) {
+    return (
+      <main className="login-screen">
+        <div className="login-panel">
+          {renderBrand()}
+          <div className="login-copy">
+            <span className="eyebrow">KONTO EINRICHTEN</span>
+            <h1>Dein Login-<br />Passwort.</h1>
+            <p>Lege jetzt dein persönliches Passwort für BLACKFJORD VAULT fest.</p>
+          </div>
+          <form onSubmit={setInitialLoginPassword} className="login-form">
+            <label>Neues Login-Passwort</label>
+            <input
+              type="password"
+              value={setupLoginPassword}
+              onChange={event => setSetupLoginPassword(event.target.value)}
+              placeholder="Mindestens 12 Zeichen"
+              minLength={12}
+              autoComplete="new-password"
+              required
+            />
+            <label>Passwort wiederholen</label>
+            <input
+              type="password"
+              value={setupLoginPasswordConfirm}
+              onChange={event => setSetupLoginPasswordConfirm(event.target.value)}
+              placeholder="Passwort erneut eingeben"
+              minLength={12}
+              autoComplete="new-password"
+              required
+            />
+            {passwordSetupError && (
+              <p className="error-message">{passwordSetupError}</p>
+            )}
+            <button className="primary-button" disabled={passwordSetupBusy}>
+              {passwordSetupBusy ? "Passwort wird gespeichert ..." : "Login-Passwort festlegen"}
+              <span>→</span>
+            </button>
+          </form>
+          <div className="login-foot">
+            <span className="secure-dot" /> Separat vom Verschlüsselungsschlüssel deines Vaults
+          </div>
         </div>
         {renderLoginArt()}
       </main>
