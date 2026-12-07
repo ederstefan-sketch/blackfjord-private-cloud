@@ -3,6 +3,7 @@ import os from "node:os";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { getNodeIdentity } from "./identity.mjs";
 
 const DATA_DIR = path.resolve(
   process.env.BLACKFJORD_NODE_DATA ||
@@ -36,7 +37,7 @@ async function inspectStorage() {
   const usedBytes = totalBytes - freeBytes;
 
   return {
-    nodeId: await getNodeId(),
+    ...await getNodeIdentity(DATA_DIR, await getNodeId()),
     label: os.hostname(),
     platform: process.platform,
     architecture: process.arch,
