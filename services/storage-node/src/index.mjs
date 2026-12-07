@@ -3,84 +3,298 @@ import os from "node:os";
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { createWriteStream, createReadStream } from "node:fs";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { getNodeIdentity } from "./identity.mjs";
 
-const DATA_DIR = path.resolve(
-  process.env.BLACKFJORD_NODE_DATA ||
-  path.join(os.homedir(), "BLACKFJORD-NODE-DATA")
-);
-
+const ROOT = process.cwd();
+const DATA = path.join(os.homedir(), "BLACKFJORD-NODE-DATA");
+const OBJECTS = path.join(DATA, "objects");
+const ID_FILE = path.join(DATA, ".blackfjord-node-id");
 const HOST = "127.0.0.1";
-const PORT = Number(process.env.BLACKFJORD_NODE_PORT || 8790);
-const ID_FILE = path.join(DATA_DIR, ".blackfjord-node-id");
+const PORT = 8790;
+const MAX_UPLOAD = 1024 * 1024 * 1024;
+const APP_ORIGIN = "https://vault.blackfjord.at";
 
-async function getNodeId() {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+const envText = await fs.readFile(path.join(ROOT, "apps/web/.env.local"), "utf8");
 
-  try {
-    return (await fs.readFile(ID_FILE, "utf8")).trim();
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    const id = crypto.randomUUID();
-    await fs.writeFile(ID_FILE, id, { flag: "wx", mode: 0o600 });
-    return id;
+function envValue(name) {
+  const line = envText.split(/\r?\n/).find(x => x.trim().startsWith(name + "="));
+  if (!line) throw new Error(`${name} fehlt in apps/web/.env.local`);
+  return line.slice(name.length + 1).trim().replace(/^["']|["']$/g, "");
+}
+
+const SUPABASE_URL = envValue("VITE_SUPABASE_URL");
+const PUBLISHABLE_KEY = envValue("VITE_SUPABASE_PUBLISHABLE_KEY");
+const NODE_ID = (await fs.readFile(ID_FILE, "utf8")).trim();
+
+await fs.mkdir(OBJECTS, { recursive: true, mode: 0o700 });
+await fs.chmod(OBJECTS, 0o700);
+
+function json(res, status, data) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff"
+  });
+  res.end(JSON.stringify(data));
+}
+
+function cors(req, res) {
+  const origin = req.headers.origin;
+  if (origin === APP_ORIGIN) {
+    res.setHeader("Access-Control-Allow-Origin", APP_ORIGIN);
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    res.setHeader("Vary", "Origin");
   }
 }
 
-async function inspectStorage() {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  const stats = await fs.statfs(DATA_DIR);
-
-  const blockSize = Number(stats.bsize);
-  const totalBytes = Number(stats.blocks) * blockSize;
-  const freeBytes = Number(stats.bavail) * blockSize;
-  const usedBytes = totalBytes - freeBytes;
-
-  return {
-    ...await getNodeIdentity(DATA_DIR, await getNodeId()),
-    label: os.hostname(),
-    platform: process.platform,
-    architecture: process.arch,
-    nodeVersion: process.version,
-    dataDirectory: DATA_DIR,
-    storage: { totalBytes, usedBytes, freeBytes },
-    checkedAt: new Date().toISOString()
-  };
-}
-
-if (process.argv.includes("--inspect")) {
-  console.log(JSON.stringify(await inspectStorage(), null, 2));
-} else {
-  const server = http.createServer(async (request, response) => {
-    response.setHeader("Content-Type", "application/json");
-    response.setHeader("Cache-Control", "no-store");
-
-    try {
-      if (request.method === "GET" && request.url === "/health") {
-        response.writeHead(200);
-        response.end(JSON.stringify({ status: "ok" }));
-        return;
-      }
-
-      if (request.method === "GET" && request.url === "/info") {
-        const info = await inspectStorage();
-        response.writeHead(200);
-        response.end(JSON.stringify(info));
-        return;
-      }
-
-      response.writeHead(404);
-      response.end(JSON.stringify({ error: "Not found" }));
-    } catch (error) {
-      response.writeHead(500);
-      response.end(JSON.stringify({ error: "Storage inspection failed" }));
-      console.error(error);
+async function supabase(pathname, token, options = {}) {
+  const response = await fetch(SUPABASE_URL + pathname, {
+    ...options,
+    headers: {
+      apikey: PUBLISHABLE_KEY,
+      Authorization: `Bearer ${token}`,
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(options.headers || {})
     }
   });
 
-  server.listen(PORT, HOST, () => {
-    console.log("BLACKFJORD Storage Node gestartet");
-    console.log(`Lokale Adresse: http://${HOST}:${PORT}`);
-    console.log(`Speicherordner: ${DATA_DIR}`);
-  });
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+
+  if (!response.ok) {
+    const error = new Error("Supabase request failed");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
 }
+
+function bearer(req) {
+  const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || "");
+  return match?.[1] || null;
+}
+
+async function authenticate(req) {
+  const token = bearer(req);
+  if (!token) return null;
+
+  let user;
+  try {
+    user = await supabase("/auth/v1/user", token);
+  } catch {
+    return null;
+  }
+
+  if (!user?.id) return null;
+
+  const nodes = await supabase(
+    `/rest/v1/storage_nodes?owner_id=eq.${encodeURIComponent(user.id)}` +
+    `&node_id=eq.${encodeURIComponent(NODE_ID)}&status=eq.online&select=id&limit=1`,
+    token
+  );
+
+  if (!Array.isArray(nodes) || !nodes[0]?.id) return null;
+
+  return { user, token, storageNodeId: nodes[0].id };
+}
+
+function objectPath(id) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+    throw new Error("Invalid object ID");
+  }
+  return path.join(OBJECTS, id.slice(0, 2), `${id}.blob`);
+}
+
+async function storeObject(input) {
+  const id = crypto.randomUUID();
+  const destination = objectPath(id);
+  await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+
+  const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
+  const hash = crypto.createHash("sha256");
+  let size = 0;
+
+  const meter = new Transform({
+    transform(chunk, encoding, callback) {
+      size += chunk.length;
+      if (size > MAX_UPLOAD) {
+        callback(new Error("Upload limit exceeded"));
+        return;
+      }
+      hash.update(chunk);
+      callback(null, chunk);
+    }
+  });
+
+  try {
+    await pipeline(
+      input,
+      meter,
+      createWriteStream(temporary, { flags: "wx", mode: 0o600 })
+    );
+    await fs.chmod(temporary, 0o600);
+    await fs.rename(temporary, destination);
+    return { id, size, sha256: hash.digest("hex") };
+  } catch (error) {
+    await fs.unlink(temporary).catch(() => {});
+    throw error;
+  }
+}
+
+async function findObject(id, session) {
+  const rows = await supabase(
+    `/rest/v1/storage_objects?owner_id=eq.${encodeURIComponent(session.user.id)}` +
+    `&storage_node_id=eq.${encodeURIComponent(session.storageNodeId)}` +
+    `&object_key=eq.${encodeURIComponent(id)}&select=object_key,byte_size&limit=1`,
+    session.token
+  );
+  return Array.isArray(rows) ? rows[0] : null;
+}
+
+async function handle(req, res) {
+  cors(req, res);
+
+  if (req.method === "OPTIONS") {
+    if (req.headers.origin && req.headers.origin !== APP_ORIGIN) {
+      json(res, 403, { error: "Origin not allowed" });
+    } else {
+      res.writeHead(204);
+      res.end();
+    }
+    return;
+  }
+
+  const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
+
+  if (req.method === "GET" && url.pathname === "/health") {
+    json(res, 200, { service: "BLACKFJORD STORAGE NODE", status: "ok" });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/info") {
+    const stats = await fs.statfs(DATA);
+    const total = Number(stats.blocks) * Number(stats.bsize);
+    const free = Number(stats.bavail) * Number(stats.bsize);
+    const identity = await getNodeIdentity(DATA, NODE_ID);
+
+    json(res, 200, {
+      nodeId: NODE_ID,
+      fingerprint: identity.fingerprint,
+      platform: "macos",
+      nodeVersion: process.version,
+      storage: {
+        totalBytes: total,
+        usedBytes: total - free,
+        freeBytes: free
+      }
+    });
+    return;
+  }
+
+  const session = await authenticate(req);
+  if (!session) {
+    json(res, 401, { error: "Authentication required or node offline" });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/objects") {
+    let stored;
+    try {
+      stored = await storeObject(req);
+    } catch (error) {
+      if (error.message === "Upload limit exceeded") {
+        json(res, 413, { error: "Upload too large" });
+      } else {
+        throw error;
+      }
+      return;
+    }
+
+    try {
+      await supabase("/rest/v1/storage_objects", session.token, {
+        method: "POST",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          owner_id: session.user.id,
+          object_key: stored.id,
+          byte_size: stored.size,
+          sha256_hex: stored.sha256,
+          storage_node_id: session.storageNodeId
+        })
+      });
+    } catch (error) {
+      await fs.unlink(objectPath(stored.id)).catch(() => {});
+      throw error;
+    }
+
+    json(res, 201, {
+      id: stored.id,
+      size: stored.size,
+      sha256: stored.sha256,
+      nodeId: NODE_ID
+    });
+    return;
+  }
+
+  const match = /^\/objects\/([0-9a-f-]{36})$/i.exec(url.pathname);
+  if (!match) {
+    json(res, 404, { error: "Not found" });
+    return;
+  }
+
+  const id = match[1];
+  const record = await findObject(id, session);
+
+  if (!record) {
+    json(res, 404, { error: "Object not found" });
+    return;
+  }
+
+  const filename = objectPath(id);
+
+  if (req.method === "GET") {
+    const details = await fs.stat(filename);
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": details.size,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    });
+    await pipeline(createReadStream(filename), res);
+    return;
+  }
+
+  if (req.method === "DELETE") {
+    await supabase(
+      `/rest/v1/storage_objects?owner_id=eq.${encodeURIComponent(session.user.id)}` +
+      `&storage_node_id=eq.${encodeURIComponent(session.storageNodeId)}` +
+      `&object_key=eq.${encodeURIComponent(id)}`,
+      session.token,
+      { method: "DELETE" }
+    );
+    await fs.unlink(filename);
+    json(res, 200, { deleted: true });
+    return;
+  }
+
+  json(res, 405, { error: "Method not allowed" });
+}
+
+const server = http.createServer((req, res) => {
+  handle(req, res).catch(error => {
+    console.error("Node API:", error.message);
+    if (!res.headersSent) json(res, 500, { error: "Storage operation failed" });
+    else res.destroy();
+  });
+});
+
+server.listen(PORT, HOST, () => {
+  console.log("BLACKFJORD STORAGE NODE API gestartet");
+  console.log(`Lokal: http://${HOST}:${PORT}`);
+  console.log(`Daten: ${OBJECTS}`);
+});
