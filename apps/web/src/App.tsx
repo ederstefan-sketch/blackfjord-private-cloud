@@ -874,7 +874,7 @@ function App() {
                 <div>
                   <span className="eyebrow">VERSCHLÜSSELTER DATEISPEICHER</span>
                   <h2>Meine Dateien</h2>
-                  <p className="muted-note">{selectedNode ? `${selectedNode.label} · ${selectedNode.platform}` : "Speicher-Node wird gesucht"}</p>
+                  <p className="muted-note">{selectedNode ? `${selectedNode.label} · ${selectedNode.platform} · ${meshNodes.length} Node(s) gefunden` : meshNodes.length ? `${meshNodes.length} Speicher-Node(s) gefunden – keiner online` : "Kein Speicher-Node gefunden"}</p>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button className="secondary-button" disabled={filesBusy || !directory || !STORAGE_NODE_URL} onClick={createNewFolder}>＋ Ordner</button>
