@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "blackfjord-vault-web",
+  "name": "blackfjord-private-cloud",
   "compatibility_date": "2026-12-07",
   "assets": {
     "directory": "./dist",
